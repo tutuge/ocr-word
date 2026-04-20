@@ -206,10 +206,14 @@ def _merge_paddle_items_into_cells(
         bbox = _clamp_rect((x1, y1, x2, y2), iw, ih)
         mw = bbox[2] - bbox[0]
         mh = bbox[3] - bbox[1]
-        if mh > mw * 1.12:
-            order = sorted(idxs, key=lambda k: (rects[k][1] + rects[k][3], rects[k][0]))
+
+        # 判断文字方向：竖排还是横排
+        if mh > mw * 1.3:  # 提高阈值，从 1.12 到 1.3，更准确判断竖排
+            # 竖排文字：先按列（x位置）排序，再按行（y位置）排序
+            order = sorted(idxs, key=lambda k: (rects[k][0], rects[k][1]))
             sep = "\n"
         else:
+            # 横排文字：先按行（y位置）排序，再按列（x位置）排序
             order = sorted(
                 idxs, key=lambda k: (rects[k][1] + rects[k][3], rects[k][0] + rects[k][2])
             )
@@ -285,10 +289,14 @@ def _merge_cells_second_pass(
         bbox = _clamp_rect((x1, y1, x2, y2), iw, ih)
         mw = bbox[2] - bbox[0]
         mh = bbox[3] - bbox[1]
-        if mh > mw * 1.12:
-            order = sorted(idxs, key=lambda k: (rects[k][1] + rects[k][3], rects[k][0]))
+
+        # 判断文字方向：竖排还是横排
+        if mh > mw * 1.3:  # 提高阈值，从 1.12 到 1.3，更准确判断竖排
+            # 竖排文字：先按列（x位置）排序，再按行（y位置）排序
+            order = sorted(idxs, key=lambda k: (rects[k][0], rects[k][1]))
             sep = "\n"
         else:
+            # 横排文字：先按行（y位置）排序，再按列（x位置）排序
             order = sorted(
                 idxs, key=lambda k: (rects[k][1] + rects[k][3], rects[k][0] + rects[k][2])
             )

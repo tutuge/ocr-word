@@ -75,24 +75,44 @@ def detect_boxes(binary: np.ndarray) -> List[Tuple[int, int, int, int]]:
 
 
 def _merge_nested(rects: List[Tuple[int, int, int, int]]) -> List[Tuple[int, int, int, int]]:
+    """
+    合并嵌套或高度重叠的矩形框。
+    优先保留较大的框，过滤掉被包含的小框。
+    """
     if not rects:
         return []
     rects = sorted(rects, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), reverse=True)
     used = [False] * len(rects)
     out: List[Tuple[int, int, int, int]] = []
+
     for i, ri in enumerate(rects):
         if used[i]:
             continue
         x1, y1, x2, y2 = ri
+
         for j in range(i + 1, len(rects)):
             if used[j]:
                 continue
             x1i, y1i, x2i, y2i = rects[j]
+
+            # 检查是否嵌套（小框完全在大框内）
             if _contains(x1, y1, x2, y2, x1i, y1i, x2i, y2i):
                 inter = _inter_area(ri, rects[j])
                 small = (x2i - x1i) * (y2i - y1i)
                 if small and inter / float(small) > 0.85:
                     used[j] = True
+                    continue
+
+            # 检查高度重叠但未嵌套的情况（可能是重复检测）
+            inter = _inter_area(ri, rects[j])
+            area_i = (x2 - x1) * (y2 - y1)
+            area_j = (x2i - x1i) * (y2i - y1i)
+            min_area = min(area_i, area_j)
+
+            # 如果重叠面积超过较小框的 90%，认为是重复检测，保留较大的
+            if min_area > 0 and inter / float(min_area) > 0.90:
+                used[j] = True
+
         out.append(ri)
     return out
 
