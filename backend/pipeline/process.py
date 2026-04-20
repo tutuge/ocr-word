@@ -353,51 +353,46 @@ def process_image_bgr(img_bgr: np.ndarray) -> Tuple[Dict[str, Any], str]:
     binary = preprocess_bgr(img_bgr)
     engine = get_engine()
 
-    paddle_items: List[Tuple[Tuple[int, int, int, int], str]] = []
-    if engine.ready:
-        raw_items = _prepare_paddle_boxes(
-            engine.full_ocr_boxes_with_text(img_bgr), w, h
-        )
-        logger.info(f"PaddleOCR detected {len(raw_items)} raw text boxes")
-        paddle_items = _merge_paddle_items_into_cells(raw_items, w, h)
-        logger.info(f"After merging: {len(paddle_items)} text boxes")
+    # 新策略：直接使用 OpenCV 检测矩形框，然后对每个框进行 OCR 识别
+    logger.info("Using OpenCV-based rectangle detection with OCR recognition")
 
+    # 检测所有矩形框
+    rects = detect_boxes(binary)
+    rects = [r for r in rects if not _is_huge_rect(r, w, h)]
+    logger.info(f"Detected {len(rects)} rectangular boxes")
+
+    # 对每个框进行 OCR 识别
     boxes: List[Tuple[str, Tuple[int, int, int, int], str]] = []
-    lines: List[RawLine] = []
     full_det: List[Tuple[Tuple[int, int], str]] = []
 
-    if paddle_items:
-        # 用 Paddle 检测框作节点与连线遮罩，避免 OpenCV 只检出整图外框导致字挤一团、无线段
-        rects_for_lines = [r for r, _ in paddle_items]
-        lines = detect_lines(binary, rects_for_lines)
-        sorted_items = sorted(
-            paddle_items, key=lambda it: (it[0][1] // 30, it[0][0])
-        )
-        boxes = [
-            (f"box_{i}", r, t) for i, (r, t) in enumerate(sorted_items)
-        ]
-    else:
-        rects = detect_boxes(binary)
-        rects = [r for r in rects if not _is_huge_rect(r, w, h)]
-        lines = detect_lines(binary, rects)
-        full_det = (
-            engine.full_ocr_detections(img_bgr) if engine.ready else []
-        )
-        for i, r in enumerate(rects):
-            x1, y1, x2, y2 = r
-            pad = 3
-            rx1 = max(0, x1 - pad)
-            ry1 = max(0, y1 - pad)
-            rx2 = min(w, x2 + pad)
-            ry2 = min(h, y2 + pad)
-            roi = img_bgr[ry1:ry2, rx1:rx2]
-            text = _text_for_rect(r, full_det)
-            if not text.strip():
-                text = engine.recognize_region(roi) if engine.ready else ""
-            bid = f"box_{i}"
-            boxes.append((bid, r, text))
+    if engine.ready:
+        full_det = engine.full_ocr_detections(img_bgr)
+        logger.info(f"OCR detected {len(full_det)} text items")
 
+    for i, r in enumerate(rects):
+        x1, y1, x2, y2 = r
+        pad = 3
+        rx1 = max(0, x1 - pad)
+        ry1 = max(0, y1 - pad)
+        rx2 = min(w, x2 + pad)
+        ry2 = min(h, y2 + pad)
+        roi = img_bgr[ry1:ry2, rx1:rx2]
+
+        # 方法1：使用整图 OCR 结果按位置匹配
+        text = _text_for_rect(r, full_det)
+
+        # 方法2：如果方法1没有结果，对 ROI 进行 OCR
+        if not text.strip() and engine.ready:
+            text = engine.recognize_region(roi)
+
+        bid = f"box_{i}"
+        boxes.append((bid, r, text))
+        logger.debug(f"Box {bid}: rect={r}, text='{text}'")
+
+    # 检测连接线
     box_rects = [b[1] for b in boxes]
+    lines = detect_lines(binary, box_rects)
+    logger.info(f"Detected {len(lines)} connecting lines")
     free_items: List[Tuple[Tuple[int, int], str]] = []
     pct_items: List[Tuple[Tuple[int, int], str]] = []
     if engine.ready:

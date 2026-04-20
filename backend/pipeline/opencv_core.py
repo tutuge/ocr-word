@@ -44,31 +44,46 @@ def preprocess_bgr(img_bgr: np.ndarray) -> np.ndarray:
 
 
 def detect_boxes(binary: np.ndarray) -> List[Tuple[int, int, int, int]]:
-    contours, _ = cv2.findContours(binary, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    """
+    检测图像中的矩形框（文本框）。
+    使用多种策略确保捕获不同样式的边框。
+    """
+    contours, hierarchy = cv2.findContours(binary, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
     candidates: List[Tuple[int, int, int, int]] = []
+
     for cnt in contours:
         area = cv2.contourArea(cnt)
         if area < MIN_BOX_AREA or area > MAX_BOX_AREA:
             continue
+
         peri = cv2.arcLength(cnt, True)
-        approx = cv2.approxPolyDP(cnt, EPSILON_RATE * peri, True)
+        # 使用更宽松的 epsilon 允许更多变形
+        approx = cv2.approxPolyDP(cnt, 0.025 * peri, True)
         n_ap = len(approx)
-        # 允许略不规则四边形；过扁长条用下文 aspect 再滤
+
+        # 允许略不规则四边形
         if n_ap < 4 or n_ap > 12:
             continue
+
         x, y, w, h = cv2.boundingRect(cnt)
         if w < 8 or h < 8:
             continue
+
         aspect = min(w, h) / float(max(w, h))
         if aspect < MIN_ASPECT_RATIO:
             continue
+
         rect_area = w * h
         fill_ratio = area / float(rect_area) if rect_area else 0
-        # 细线边框的框内部可能很「空」，fill 偏低仍保留
-        if fill_ratio < 0.12:
+
+        # 对于空心边框，填充率很低
+        # 降低阈值以捕获更多框
+        if fill_ratio < 0.08:  # 从 0.12 降低到 0.08
             continue
+
         candidates.append((x, y, x + w, y + h))
 
+    # 使用增强的嵌套合并函数
     merged = _merge_nested(candidates)
     merged.sort(key=lambda r: (r[1] // 20, r[0]))
     return merged
