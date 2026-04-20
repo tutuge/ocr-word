@@ -1,0 +1,263 @@
+"""OpenCV-based preprocessing, box detection, line detection."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import List, Tuple
+
+import cv2
+import numpy as np
+
+MIN_BOX_AREA = 400
+MAX_BOX_AREA = 500_000
+EPSILON_RATE = 0.02
+# 竖排长条框：用 min/max 比，避免 w/h 过小而整框被过滤
+MIN_ASPECT_RATIO = 0.06
+
+
+@dataclass
+class RawLine:
+    start: Tuple[int, int]
+    end: Tuple[int, int]
+
+
+def preprocess_bgr(img_bgr: np.ndarray) -> np.ndarray:
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    binary = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        15,
+        10,
+    )
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    cleaned = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+    # 闭合断线边框，减轻「空心框 fill 过低」导致检不出矩形
+    k2 = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, k2, iterations=1)
+    return cleaned
+
+
+def detect_boxes(binary: np.ndarray) -> List[Tuple[int, int, int, int]]:
+    contours, _ = cv2.findContours(binary, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    candidates: List[Tuple[int, int, int, int]] = []
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < MIN_BOX_AREA or area > MAX_BOX_AREA:
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, EPSILON_RATE * peri, True)
+        n_ap = len(approx)
+        # 允许略不规则四边形；过扁长条用下文 aspect 再滤
+        if n_ap < 4 or n_ap > 12:
+            continue
+        x, y, w, h = cv2.boundingRect(cnt)
+        if w < 8 or h < 8:
+            continue
+        aspect = min(w, h) / float(max(w, h))
+        if aspect < MIN_ASPECT_RATIO:
+            continue
+        rect_area = w * h
+        fill_ratio = area / float(rect_area) if rect_area else 0
+        # 细线边框的框内部可能很「空」，fill 偏低仍保留
+        if fill_ratio < 0.12:
+            continue
+        candidates.append((x, y, x + w, y + h))
+
+    merged = _merge_nested(candidates)
+    merged.sort(key=lambda r: (r[1] // 20, r[0]))
+    return merged
+
+
+def _merge_nested(rects: List[Tuple[int, int, int, int]]) -> List[Tuple[int, int, int, int]]:
+    if not rects:
+        return []
+    rects = sorted(rects, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), reverse=True)
+    used = [False] * len(rects)
+    out: List[Tuple[int, int, int, int]] = []
+    for i, ri in enumerate(rects):
+        if used[i]:
+            continue
+        x1, y1, x2, y2 = ri
+        for j in range(i + 1, len(rects)):
+            if used[j]:
+                continue
+            x1i, y1i, x2i, y2i = rects[j]
+            if _contains(x1, y1, x2, y2, x1i, y1i, x2i, y2i):
+                inter = _inter_area(ri, rects[j])
+                small = (x2i - x1i) * (y2i - y1i)
+                if small and inter / float(small) > 0.85:
+                    used[j] = True
+        out.append(ri)
+    return out
+
+
+def _contains(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2) -> bool:
+    return ax1 <= bx1 and ay1 <= by1 and ax2 >= bx2 and ay2 >= by2
+
+
+def _inter_area(
+    a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]
+) -> int:
+    x1 = max(a[0], b[0])
+    y1 = max(a[1], b[1])
+    x2 = min(a[2], b[2])
+    y2 = min(a[3], b[3])
+    if x2 <= x1 or y2 <= y1:
+        return 0
+    return (x2 - x1) * (y2 - y1)
+
+
+def detect_lines(binary: np.ndarray, boxes: List[Tuple[int, int, int, int]]) -> List[RawLine]:
+    mask = binary.copy()
+    for x1, y1, x2, y2 in boxes:
+        px1 = max(0, x1 - 2)
+        py1 = max(0, y1 - 2)
+        px2 = min(mask.shape[1], x2 + 2)
+        py2 = min(mask.shape[0], y2 + 2)
+        mask[py1:py2, px1:px2] = 0
+
+    lines = cv2.HoughLinesP(
+        mask,
+        1,
+        np.pi / 180,
+        threshold=50,
+        minLineLength=30,
+        maxLineGap=15,
+    )
+    raw: List[RawLine] = []
+    if lines is not None:
+        for line in lines:
+            x1, y1, x2, y2 = line[0]
+            raw.append(RawLine((x1, y1), (x2, y2)))
+    return _merge_lines(raw)
+
+
+def _merge_lines(lines: List[RawLine]) -> List[RawLine]:
+    if not lines:
+        return []
+    used = [False] * len(lines)
+    merged: List[RawLine] = []
+    merge_angle_deg = 10.0
+    merge_dist_px = 20.0
+
+    for i, ln in enumerate(lines):
+        if used[i]:
+            continue
+        current = ln
+        used[i] = True
+        changed = True
+        while changed:
+            changed = False
+            for j, other in enumerate(lines):
+                if used[j]:
+                    continue
+                if _can_merge(current, other, merge_angle_deg, merge_dist_px):
+                    current = _do_merge(current, other)
+                    used[j] = True
+                    changed = True
+        merged.append(current)
+    return merged
+
+
+def _can_merge(a: RawLine, b: RawLine, angle_tol: float, dist_tol: float) -> bool:
+    ang_a = _line_angle(a)
+    ang_b = _line_angle(b)
+    diff = abs(ang_a - ang_b)
+    if diff > 180:
+        diff = 360 - diff
+    if diff > angle_tol and abs(diff - 180) > angle_tol:
+        return False
+    d1 = _pt_dist(a.end, b.start)
+    d2 = _pt_dist(a.start, b.end)
+    d3 = _pt_dist(a.end, b.end)
+    d4 = _pt_dist(a.start, b.start)
+    return min(d1, d2, d3, d4) < dist_tol
+
+
+def _do_merge(a: RawLine, b: RawLine) -> RawLine:
+    pts = [a.start, a.end, b.start, b.end]
+    best = (RawLine(pts[0], pts[1]), 0.0)
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            d = _pt_dist(pts[i], pts[j])
+            if d > best[1]:
+                best = (RawLine(pts[i], pts[j]), d)
+    return best[0]
+
+
+def _line_angle(l: RawLine) -> float:
+    dx = l.end[0] - l.start[0]
+    dy = l.end[1] - l.start[1]
+    return math.degrees(math.atan2(dy, dx))
+
+
+def _pt_dist(a: Tuple[int, int], b: Tuple[int, int]) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def detect_arrow(binary: np.ndarray, line: RawLine) -> int:
+    """Return 0 none, 1 forward, 2 backward, 3 both."""
+    sa = _check_arrow_at(binary, line.start)
+    ea = _check_arrow_at(binary, line.end)
+    if sa and ea:
+        return 3
+    if ea:
+        return 1
+    if sa:
+        return 2
+    return 0
+
+
+def _check_arrow_at(binary: np.ndarray, pt: Tuple[int, int]) -> bool:
+    h, w = binary.shape[:2]
+    half = 20
+    x1, y1 = max(0, pt[0] - half), max(0, pt[1] - half)
+    x2, y2 = min(w, pt[0] + half), min(h, pt[1] + half)
+    if x2 - x1 < 10 or y2 - y1 < 10:
+        return False
+    roi = binary[y1:y2, x1:x2]
+    contours, _ = cv2.findContours(roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < 50:
+            continue
+        peri = cv2.arcLength(cnt, True)
+        approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)
+        if len(approx) == 3:
+            return True
+    return False
+
+
+def nearest_box_id(
+    boxes: List[Tuple[str, Tuple[int, int, int, int]]], pt: Tuple[int, int]
+) -> str:
+    best = ""
+    best_d = float("inf")
+    for bid, (x1, y1, x2, y2) in boxes:
+        for edge_pt in (
+            ((x1 + x2) // 2, y1),
+            ((x1 + x2) // 2, y2),
+            (x1, (y1 + y2) // 2),
+            (x2, (y1 + y2) // 2),
+        ):
+            d = _pt_dist(pt, edge_pt)
+            if d < best_d:
+                best_d = d
+                best = bid
+    return best
+
+
+def nearest_label_text(
+    items: List[Tuple[Tuple[int, int], str]], pt: Tuple[int, int], max_dist: float
+) -> str:
+    best = ""
+    best_d = float("inf")
+    for center, text in items:
+        d = _pt_dist(pt, center)
+        if d < best_d and d < max_dist:
+            best_d = d
+            best = text
+    return best

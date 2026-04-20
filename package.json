@@ -1,0 +1,56 @@
+{
+  "name": "ocr-word",
+  "version": "2.0.0",
+  "private": true,
+  "description": "图片识别转 Word — FastAPI + Electron + Vue",
+  "main": "electron/main.js",
+  "scripts": {
+    "install:all": "npm install && cd frontend && npm install",
+    "start": "npm run electron:start",
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "cross-env PYTHONPATH=. python -m backend.main --host 127.0.0.1 --port 8765",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:electron": "electron .",
+    "build:frontend": "cd frontend && npm run build",
+    "electron:start": "npm run build:frontend && cross-env OCR_WORD_STATIC=1 electron .",
+    "electron:open": "cross-env OCR_WORD_STATIC=1 electron .",
+    "prepare:python": "node scripts/prepare_embedded_python.js",
+    "electron:pack": "npm run prepare:python && npm run build:frontend && electron-builder --win"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "com.ocrword.app",
+    "productName": "ocr-word",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "asar": true,
+    "asarUnpack": [
+      "backend/**/*"
+    ],
+    "files": [
+      "electron/**/*",
+      "frontend/dist/**/*",
+      "backend/**/*.py"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/python",
+        "to": "python",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "target": ["nsis"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

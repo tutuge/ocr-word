@@ -1,0 +1,11 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.9
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+# 仅支持 Paddle CPU（约 Python 3.9–3.13）。GPU：https://www.paddlepaddle.org.cn/install/quick
+# paddleocr 须 <3（与 backend/ocr/engine.py 中 .ocr() 一致）
+# 代码侧已对 paddle.inference 做 disable_onednn；仍建议 >=3.2.2
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cpu/
+paddlepaddle>=3.2.2,<4.0.0
+paddleocr>=2.7.0,<3.0.0

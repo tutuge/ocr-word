@@ -1,0 +1,1 @@
+# OCR-Word FastAPI backend
