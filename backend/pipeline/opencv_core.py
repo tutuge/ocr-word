@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
@@ -9,11 +10,13 @@ from typing import Any, Dict, List, Tuple
 import cv2
 import numpy as np
 
-MIN_BOX_AREA = 400
+logger = logging.getLogger(__name__)
+
+MIN_BOX_AREA = 300  # 从 400 降低到 300，适度放宽
 MAX_BOX_AREA = 500_000
 EPSILON_RATE = 0.02
 # 竖排长条框：用 min/max 比，避免 w/h 过小而整框被过滤
-MIN_ASPECT_RATIO = 0.06
+MIN_ASPECT_RATIO = 0.05  # 从 0.06 降低到 0.05，允许更窄的框
 
 
 @dataclass
@@ -119,13 +122,14 @@ def detect_lines(binary: np.ndarray, boxes: List[Tuple[int, int, int, int]]) -> 
         py2 = min(mask.shape[0], y2 + 2)
         mask[py1:py2, px1:px2] = 0
 
+    # 使用保守的霍夫变换参数检测直线
     lines = cv2.HoughLinesP(
         mask,
         1,
         np.pi / 180,
-        threshold=45,
-        minLineLength=45,
-        maxLineGap=28,
+        threshold=40,  # 适度降低，从 45 到 40
+        minLineLength=30,  # 适度降低，从 45 到 30
+        maxLineGap=30,  # 略微增加，从 28 到 30
     )
     raw: List[RawLine] = []
     if lines is not None:
@@ -323,7 +327,7 @@ def detect_arrow(binary: np.ndarray, line: RawLine) -> int:
 
 def _check_arrow_at(binary: np.ndarray, pt: Tuple[int, int]) -> bool:
     h, w = binary.shape[:2]
-    half = 20
+    half = 25  # 适度增加，从 20 到 25
     x1, y1 = max(0, pt[0] - half), max(0, pt[1] - half)
     x2, y2 = min(w, pt[0] + half), min(h, pt[1] + half)
     if x2 - x1 < 10 or y2 - y1 < 10:
@@ -332,7 +336,8 @@ def _check_arrow_at(binary: np.ndarray, pt: Tuple[int, int]) -> bool:
     contours, _ = cv2.findContours(roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for cnt in contours:
         area = cv2.contourArea(cnt)
-        if area < 50:
+        # 适度降低面积阈值，从 50 到 40
+        if area < 40:
             continue
         peri = cv2.arcLength(cnt, True)
         approx = cv2.approxPolyDP(cnt, 0.04 * peri, True)

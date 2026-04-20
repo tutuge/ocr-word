@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 from typing import Any, Dict, List, Tuple
 
@@ -12,6 +13,8 @@ import numpy as np
 from backend.ocr.engine import get_engine
 # 全图 OCR 中匹配「百分比」片段（含小数），用于优先关联到连线中点
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
+
+logger = logging.getLogger(__name__)
 
 from backend.pipeline.opencv_core import (
     RawLine,
@@ -77,7 +80,9 @@ def _prepare_paddle_boxes(
     out: List[Tuple[Tuple[int, int, int, int], str]] = []
     for r, txt in items:
         r2 = _clamp_rect(r, iw, ih)
-        if (r2[2] - r2[0]) < 4 or (r2[3] - r2[1]) < 4:
+        # 适度降低最小尺寸阈值，从 4 到 3
+        min_size = 3
+        if (r2[2] - r2[0]) < min_size or (r2[3] - r2[1]) < min_size:
             continue
         if _is_huge_rect(r2, iw, ih):
             continue
@@ -345,7 +350,9 @@ def process_image_bgr(img_bgr: np.ndarray) -> Tuple[Dict[str, Any], str]:
         raw_items = _prepare_paddle_boxes(
             engine.full_ocr_boxes_with_text(img_bgr), w, h
         )
+        logger.info(f"PaddleOCR detected {len(raw_items)} raw text boxes")
         paddle_items = _merge_paddle_items_into_cells(raw_items, w, h)
+        logger.info(f"After merging: {len(paddle_items)} text boxes")
 
     boxes: List[Tuple[str, Tuple[int, int, int, int], str]] = []
     lines: List[RawLine] = []
@@ -370,7 +377,7 @@ def process_image_bgr(img_bgr: np.ndarray) -> Tuple[Dict[str, Any], str]:
         )
         for i, r in enumerate(rects):
             x1, y1, x2, y2 = r
-            pad = 2
+            pad = 3
             rx1 = max(0, x1 - pad)
             ry1 = max(0, y1 - pad)
             rx2 = min(w, x2 + pad)
@@ -387,9 +394,11 @@ def process_image_bgr(img_bgr: np.ndarray) -> Tuple[Dict[str, Any], str]:
     pct_items: List[Tuple[Tuple[int, int], str]] = []
     if engine.ready:
         free_items = engine.recognize_full(img_bgr, box_rects)
-        # 全图再跑一遍（不遮罩），用略低阈值，专门捞线上小号「xx%」
+        # 全图再跑一遍（不遮罩），专门捞线上小号「xx%」
         unmasked = engine.list_text_centers(img_bgr, None)
         pct_items = [(c, t) for c, t in unmasked if _PERCENT_RE.search(t)]
+        # 同时从遮罩后的结果中提取百分比，避免遗漏
+        pct_items.extend([(c, t) for c, t in free_items if _PERCENT_RE.search(t)])
 
     # 大图上线条长，中点距百分比往往超过固定 60px，按图像尺寸放宽
     max_dist = max(120.0, 0.08 * float(max(w, h)))
@@ -411,6 +420,14 @@ def process_image_bgr(img_bgr: np.ndarray) -> Tuple[Dict[str, Any], str]:
         "edges": edges,
         "img_size": {"x": _i(w), "y": _i(h)},
     }
+
+    # 添加调试日志
+    logger.info(f"Detected {len(boxes)} text boxes, {len(lines)} lines, {len(edges)} edges")
+    logger.info(f"Found {len(pct_items)} percentage labels")
+    for bid, r, t in boxes:
+        logger.debug(f"Box {bid}: {r} -> '{t}'")
+    for i, e in enumerate(edges):
+        logger.debug(f"Edge {i}: {e['from']} -> {e['to']}, label='{e['label']}', arrow={e['arrow']}")
 
     preview = img_bgr.copy()
     for _, r, _ in boxes:
