@@ -255,6 +255,12 @@ def _shape_edge_label(idx: int, box: dict) -> str:
 """
 
 
+# Word 浮动图形叠放：relativeHeight 越大越靠前。连线必须在下、文本框在上，否则看起来像「线框一体」。
+_Z_LINE = 0
+_Z_BOX = 100_000
+_Z_LABEL = 200_000
+
+
 def _document_xml(boxes: List[dict], lines: List[dict], labels: List[dict]) -> str:
     parts: List[str] = [
         """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -273,14 +279,12 @@ def _document_xml(boxes: List[dict], lines: List[dict], labels: List[dict]) -> s
   <w:p>
 """,
     ]
-    for i, b in enumerate(boxes):
-        parts.append(_shape_rect(i, b))
-    base = len(boxes)
     for i, ln in enumerate(lines):
-        parts.append(_shape_line(base + i, ln))
-    base2 = base + len(lines)
+        parts.append(_shape_line(_Z_LINE + i, ln))
+    for i, b in enumerate(boxes):
+        parts.append(_shape_rect(_Z_BOX + i, b))
     for i, lb in enumerate(labels):
-        parts.append(_shape_edge_label(base2 + i, lb))
+        parts.append(_shape_edge_label(_Z_LABEL + i, lb))
     parts.append(
         """  </w:p>
 </w:body>

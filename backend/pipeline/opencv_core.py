@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import cv2
 import numpy as np
@@ -123,16 +123,126 @@ def detect_lines(binary: np.ndarray, boxes: List[Tuple[int, int, int, int]]) -> 
         mask,
         1,
         np.pi / 180,
-        threshold=50,
-        minLineLength=30,
-        maxLineGap=15,
+        threshold=45,
+        minLineLength=45,
+        maxLineGap=28,
     )
     raw: List[RawLine] = []
     if lines is not None:
         for line in lines:
             x1, y1, x2, y2 = line[0]
             raw.append(RawLine((x1, y1), (x2, y2)))
-    return _merge_lines(raw)
+    merged = _merge_lines(raw)
+    return merge_axis_aligned_lines(merged)
+
+
+def merge_axis_aligned_lines(lines: List[RawLine]) -> List[RawLine]:
+    """
+    Word 组织结构图多为横平竖直的折线。将霍夫碎段按同一水平线/竖直线合并为长段，
+    减少导出时「一节一节」的短线条。
+    """
+    if not lines:
+        return []
+    horiz: List[RawLine] = []
+    vert: List[RawLine] = []
+    other: List[RawLine] = []
+    for ln in lines:
+        x1, y1 = ln.start
+        x2, y2 = ln.end
+        dx, dy = abs(x2 - x1), abs(y2 - y1)
+        if dx <= 3 and dy >= 6:
+            vert.append(ln)
+        elif dy <= 3 and dx >= 6:
+            horiz.append(ln)
+        elif dx >= 4 or dy >= 4:
+            other.append(ln)
+
+    gap_merge = 35
+
+    def merge_horiz(hlist: List[RawLine]) -> List[RawLine]:
+        if not hlist:
+            return []
+        items: List[Tuple[float, int, int]] = []
+        for ln in hlist:
+            ym = (ln.start[1] + ln.end[1]) / 2.0
+            x_lo = min(ln.start[0], ln.end[0])
+            x_hi = max(ln.start[0], ln.end[0])
+            items.append((ym, x_lo, x_hi))
+        items.sort(key=lambda t: (t[0], t[1]))
+        clusters: List[Dict[str, Any]] = []
+        for ym, x_lo, x_hi in items:
+            if not clusters:
+                clusters.append({"y_sum": ym, "n": 1, "intervals": [(x_lo, x_hi)]})
+            else:
+                c = clusters[-1]
+                avg_y = c["y_sum"] / c["n"]
+                if abs(ym - avg_y) <= 7.0:
+                    c["y_sum"] += ym
+                    c["n"] += 1
+                    c["intervals"].append((x_lo, x_hi))
+                else:
+                    clusters.append({"y_sum": ym, "n": 1, "intervals": [(x_lo, x_hi)]})
+        out: List[RawLine] = []
+        for c in clusters:
+            y_avg = int(round(c["y_sum"] / c["n"]))
+            ints = sorted(c["intervals"])
+            merged_i: List[List[int]] = []
+            for x_lo, x_hi in ints:
+                if not merged_i:
+                    merged_i.append([x_lo, x_hi])
+                else:
+                    last = merged_i[-1]
+                    if x_lo <= last[1] + gap_merge:
+                        last[1] = max(last[1], x_hi)
+                    else:
+                        merged_i.append([x_lo, x_hi])
+            for x_lo, x_hi in merged_i:
+                out.append(RawLine((x_lo, y_avg), (x_hi, y_avg)))
+        return out
+
+    def merge_vert(vlist: List[RawLine]) -> List[RawLine]:
+        if not vlist:
+            return []
+        items: List[Tuple[float, int, int]] = []
+        for ln in vlist:
+            xm = (ln.start[0] + ln.end[0]) / 2.0
+            y_lo = min(ln.start[1], ln.end[1])
+            y_hi = max(ln.start[1], ln.end[1])
+            items.append((xm, y_lo, y_hi))
+        items.sort(key=lambda t: (t[0], t[1]))
+        clusters: List[Dict[str, Any]] = []
+        for xm, y_lo, y_hi in items:
+            if not clusters:
+                clusters.append({"x_sum": xm, "n": 1, "intervals": [(y_lo, y_hi)]})
+            else:
+                c = clusters[-1]
+                avg_x = c["x_sum"] / c["n"]
+                if abs(xm - avg_x) <= 7.0:
+                    c["x_sum"] += xm
+                    c["n"] += 1
+                    c["intervals"].append((y_lo, y_hi))
+                else:
+                    clusters.append({"x_sum": xm, "n": 1, "intervals": [(y_lo, y_hi)]})
+        out: List[RawLine] = []
+        for c in clusters:
+            x_avg = int(round(c["x_sum"] / c["n"]))
+            ints = sorted(c["intervals"])
+            merged_i: List[List[int]] = []
+            for y_lo, y_hi in ints:
+                if not merged_i:
+                    merged_i.append([y_lo, y_hi])
+                else:
+                    last = merged_i[-1]
+                    if y_lo <= last[1] + gap_merge:
+                        last[1] = max(last[1], y_hi)
+                    else:
+                        merged_i.append([y_lo, y_hi])
+            for y_lo, y_hi in merged_i:
+                out.append(RawLine((x_avg, y_lo), (x_avg, y_hi)))
+        return out
+
+    # 组织结构图连线应为横/竖直线；丢弃斜向霍夫段，避免整张图上的误检斜线
+    return merge_horiz(horiz) + merge_vert(vert)
 
 
 def _merge_lines(lines: List[RawLine]) -> List[RawLine]:
@@ -140,8 +250,8 @@ def _merge_lines(lines: List[RawLine]) -> List[RawLine]:
         return []
     used = [False] * len(lines)
     merged: List[RawLine] = []
-    merge_angle_deg = 10.0
-    merge_dist_px = 20.0
+    merge_angle_deg = 8.0
+    merge_dist_px = 48.0
 
     for i, ln in enumerate(lines):
         if used[i]:

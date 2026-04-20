@@ -33,6 +33,18 @@ def _center_from_poly_box(box: Any) -> Tuple[int, int]:
     return int(cx), int(cy)
 
 
+def _aabb_from_poly(box: Any, pad: int = 3) -> Tuple[int, int, int, int]:
+    """检测框多边形 → 轴对齐矩形，略外扩便于 Word 里画框。"""
+    pts = np.asarray(box, dtype=np.float64)
+    if pts.size < 6:
+        return 0, 0, 0, 0
+    x1 = int(np.floor(np.min(pts[:, 0]))) - pad
+    y1 = int(np.floor(np.min(pts[:, 1]))) - pad
+    x2 = int(np.ceil(np.max(pts[:, 0]))) + pad
+    y2 = int(np.ceil(np.max(pts[:, 1]))) + pad
+    return x1, y1, x2, y2
+
+
 def _normalize_paddle_page(result: Any) -> List[Tuple[Any, str]]:
     """解析 PaddleOCR ocr() 返回的单页结果：[(box, text), ...]。"""
     out: List[Tuple[Any, str]] = []
@@ -136,6 +148,23 @@ class OCREngine:
             return pairs
         except Exception as e:
             logger.exception("Paddle full OCR failed: %s", e)
+        return []
+
+    def full_ocr_boxes_with_text(
+        self, img_bgr: np.ndarray
+    ) -> List[Tuple[Tuple[int, int, int, int], str]]:
+        """每个检测行 → (轴对齐矩形, 文本)。用于构图节点，避免仅依赖 OpenCV 大外框导致无箭头。"""
+        if not self.ready or img_bgr.size == 0:
+            return []
+        try:
+            result = self._paddle.ocr(img_bgr, cls=True)
+            out: List[Tuple[Tuple[int, int, int, int], str]] = []
+            for box, text in _normalize_paddle_page(result):
+                r = _aabb_from_poly(box, pad=3)
+                out.append((r, text))
+            return out
+        except Exception as e:
+            logger.exception("Paddle full_ocr_boxes_with_text failed: %s", e)
         return []
 
     def recognize_region(self, img_bgr: np.ndarray) -> str:

@@ -101,7 +101,8 @@ function getNodeById(id: string): NodeBox | undefined {
               </marker>
             </defs>
 
-            <g v-for="edge in graph.edges" :key="`edge-${edge.from}-${edge.to}`">
+            <!-- 先连线后文本框：与 Word 中「连线在下、文本框在上」一致 -->
+            <g v-for="edge in graph.edges" :key="`e-${edge.from}-${edge.to}-line`">
               <line
                 :x1="edge.line.start.x" :y1="edge.line.start.y"
                 :x2="edge.line.end.x" :y2="edge.line.end.y"
@@ -109,12 +110,6 @@ function getNodeById(id: string): NodeBox | undefined {
                 :marker-end="edge.arrow === 1 || edge.arrow === 3 ? 'url(#arrowhead)' : ''"
                 :marker-start="edge.arrow === 2 || edge.arrow === 3 ? 'url(#arrowhead)' : ''"
               />
-              <text
-                v-if="edge.label"
-                :x="(edge.line.start.x + edge.line.end.x) / 2"
-                :y="(edge.line.start.y + edge.line.end.y) / 2 - 5"
-                font-size="12" fill="#e74c3c" text-anchor="middle"
-              >{{ edge.label }}</text>
             </g>
 
             <g v-for="node in graph.nodes" :key="node.id">
@@ -122,7 +117,7 @@ function getNodeById(id: string): NodeBox | undefined {
                 :x="node.rect.Min.x" :y="node.rect.Min.y"
                 :width="node.rect.Max.x - node.rect.Min.x"
                 :height="node.rect.Max.y - node.rect.Min.y"
-                fill="white" stroke="#333" stroke-width="2" rx="4"
+                fill="white" stroke="#333" stroke-width="2"
               />
               <text
                 :x="(node.rect.Min.x + node.rect.Max.x) / 2"
@@ -130,6 +125,15 @@ function getNodeById(id: string): NodeBox | undefined {
                 font-size="12" fill="#333" text-anchor="middle"
                 dominant-baseline="central"
               >{{ node.text }}</text>
+            </g>
+
+            <g v-for="edge in graph.edges" :key="`e-${edge.from}-${edge.to}-lbl`">
+              <text
+                v-if="edge.label"
+                :x="(edge.line.start.x + edge.line.end.x) / 2"
+                :y="(edge.line.start.y + edge.line.end.y) / 2 - 5"
+                font-size="12" fill="#e74c3c" text-anchor="middle"
+              >{{ edge.label }}</text>
             </g>
           </svg>
           <p v-else class="no-data">暂无结构数据</p>
